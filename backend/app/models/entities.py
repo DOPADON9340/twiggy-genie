@@ -276,6 +276,13 @@ class Cart(UUIDMixin, TimestampMixin, Base):
         Integer, default=1, server_default="1"
     )
 
+    constraints: Mapped[dict] = mapped_column(
+    JSONB,
+    default=dict,
+    server_default=text("'{}'::jsonb"),
+    nullable=False,
+    )
+
 
 # =========================================================
 # 6. CART ITEMS

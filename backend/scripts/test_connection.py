@@ -1,5 +1,4 @@
 from sqlalchemy import text
-
 from app.database import engine
 
 
@@ -13,9 +12,8 @@ def test_connection():
             print("Database connected successfully!")
             print(result.scalar())
 
-    except Exception as error:
+    except Exception:
         print("Database connection failed.")
-        print(error)
         raise
 
 
