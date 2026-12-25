@@ -278,7 +278,7 @@ def record_usage(stats, usage):
 
 def http_options():
     # Own retry timing in one place. Timeouts in the SDK are milliseconds.
-    options = {"timeout": 30000}
+    options = {"timeout": reliability.attempt_seconds.get() * 1000}
     if hasattr(types, "HttpRetryOptions"):
         options["retry_options"] = types.HttpRetryOptions(attempts=1)
     return types.HttpOptions(**options)

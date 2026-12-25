@@ -14,6 +14,7 @@ from dotenv import dotenv_values
 log = logging.getLogger(__name__)
 # Each Genie worker runs in its own asyncio task.
 turn_model = ContextVar("turn_model", default=None)
+attempt_seconds = ContextVar("attempt_seconds", default=30)
 cooldowns = {}  # process-local, keyed by configured model, never by user
 fallback = os.getenv("TWIGGY_FALLBACK_MODEL")
 if fallback is None:
@@ -80,13 +81,25 @@ def retry_gemini(func):
         for attempt in range(3):
             if model:
                 check_available(model)
+            # Leave time for a backup. A pinned or last available model gets
+            # a longer window. The outer 150s turn deadline still applies.
+            alternate = bool(fallback and fallback != model and not turn_model.get())
+            seconds = 30 if alternate else 45
+            marker = attempt_seconds.set(seconds)
+            started = time.monotonic()
             try:
-                async with asyncio.timeout(30):
+                async with asyncio.timeout(seconds):
                     return await func(*args, **kwargs)
             except Exception as exc:
                 reason = reason_for(exc)
                 if not reason:
                     raise
+                log.warning("Gemini generation model=%s attempt=%d reason=%s elapsed=%.1fs",
+                            model, attempt + 1, reason, time.monotonic() - started)
+                if reason == "timeout" and not alternate and attempt == 0:
+                    # One retry of pure model inference, never an MCP operation.
+                    await asyncio.sleep(1)
+                    continue
                 wait = max((6 if reason == "minute" else 2) * 2**attempt,
                            retry_seconds(exc) + 1)
                 if attempt == 2 or reason not in ("minute", "busy") or wait > 25:
@@ -96,6 +109,8 @@ def retry_gemini(func):
                 wait += random.uniform(0, 1)
                 log.warning("Gemini %s. Retrying generation in %.1fs", reason, wait)
                 await asyncio.sleep(wait)
+            finally:
+                attempt_seconds.reset(marker)
     return wrapped
 
 
@@ -107,6 +122,8 @@ async def generate(primary, request, contents, declarations):
         choices.append(fallback)
     for model in choices:
         try:
+            if model != primary and not pinned:
+                log.warning("Gemini using backup model=%s", model)
             check_available(model)
             response = await request(contents, declarations, model=model)
         except Exception as exc:
@@ -114,9 +131,12 @@ async def generate(primary, request, contents, declarations):
             if not reason:
                 raise
             if model == choices[-1]:
+                log.warning("Gemini generation stopped model=%s reason=%s", model, reason)
                 raise ModelUnavailable(reason) from exc
             log.warning("Gemini %s unavailable (%s), trying %s", model, reason, fallback)
         else:
+            if not pinned:
+                log.info("Gemini selected model=%s", model)
             turn_model.set(model)
             return response
 
