@@ -161,11 +161,11 @@ def invoke(service, *args, **kwargs):
 def get_transport_security():
 
     mcp_url = urlsplit(
-        str(settings.mcp_server_url)
+        str(settings.mcp_server_url).strip()
     )
 
     frontend_url = urlsplit(
-        str(settings.frontend_url)
+        str(settings.frontend_url).strip()
     )
 
     allowed_hosts = [
@@ -173,23 +173,41 @@ def get_transport_security():
         "localhost:*",
         "127.0.0.1",
         "127.0.0.1:*",
-        mcp_url.netloc,
+        "twiggy-genie-55d7.onrender.com",
+        "twiggy-genie-55d7.onrender.com:443",
     ]
+
+    if mcp_url.netloc:
+        allowed_hosts.append(mcp_url.netloc)
 
     allowed_origins = [
         "http://localhost:*",
         "http://127.0.0.1:*",
-        f"{mcp_url.scheme}://{mcp_url.netloc}",
-        (
-            f"{frontend_url.scheme}"
-            f"://{frontend_url.netloc}"
-        ),
+        "https://twiggy-genie-55d7.onrender.com",
     ]
+
+    if mcp_url.scheme and mcp_url.netloc:
+        allowed_origins.append(
+            f"{mcp_url.scheme}://{mcp_url.netloc}"
+        )
+
+    if frontend_url.scheme and frontend_url.netloc:
+        allowed_origins.append(
+            f"{frontend_url.scheme}://{frontend_url.netloc}"
+        )
+
+    allowed_hosts = sorted(set(allowed_hosts))
+    allowed_origins = sorted(set(allowed_origins))
+
+    logger.info(
+        "MCP transport security enabled. Allowed hosts: %s",
+        allowed_hosts,
+    )
 
     return TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
-        allowed_hosts=list(set(allowed_hosts)),
-        allowed_origins=list(set(allowed_origins)),
+        allowed_hosts=allowed_hosts,
+        allowed_origins=allowed_origins,
     )
 
 
