@@ -1,3 +1,5 @@
+import os
+
 from contextlib import asynccontextmanager
 
 import httpx
@@ -11,6 +13,31 @@ from mcp.client.streamable_http import (
 from app.config import settings
 
 
+def get_mcp_url():
+
+    # Explicit internal endpoint, if configured.
+
+    internal_url = os.getenv(
+        "INTERNAL_MCP_URL"
+    )
+
+    if internal_url:
+
+        return internal_url
+
+    # Render assigns the application port.
+
+    port = os.getenv("PORT")
+
+    if port and settings.app_env == "production":
+
+        return f"http://127.0.0.1:{int(port)}/mcp"
+
+    # Local development.
+
+    return str(settings.mcp_server_url)
+
+
 @asynccontextmanager
 async def open_mcp_session(
     token: str,
@@ -18,9 +45,7 @@ async def open_mcp_session(
     transport: httpx.AsyncBaseTransport | None = None,
 ):
 
-    server_url = (
-        url or str(settings.mcp_server_url)
-    )
+    server_url = url or get_mcp_url()
 
     headers = {
         "Authorization": f"Bearer {token}",
@@ -28,18 +53,27 @@ async def open_mcp_session(
 
     async with httpx.AsyncClient(
         headers=headers,
+
         timeout=httpx.Timeout(
             30.0,
             read=60.0,
         ),
+
         transport=transport,
+
         follow_redirects=False,
+
+        trust_env=False,
+
     ) as http_client:
 
         async with streamable_http_client(
             server_url,
+
             http_client=http_client,
+
             terminate_on_close=False,
+
         ) as (
             read_stream,
             write_stream,
@@ -71,6 +105,7 @@ async def execute_tool(
 
         return {
             "success": False,
+
             "error": [
                 block.text
                 for block in result.content
