@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from uuid import UUID, uuid4
-
+import asyncio
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
