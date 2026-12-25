@@ -27,6 +27,7 @@ from app.agent.policy import (
     is_cancel_request,
 )
 
+from app.agent import gemini_retry as reliability
 from app.agent.gemini import (
     MODEL_TOOLS,
     ask_model,
@@ -686,6 +687,8 @@ async def process_turn(
                 declarations,
             )
 
+            if reliability.turn_model.get():
+                state.stats["generation_model"] = reliability.turn_model.get()
             record_usage(
                 state.stats,
                 response.usage_metadata,
@@ -865,7 +868,7 @@ async def process_turn(
             await stream_reply(draft, on_delta, state.stats)
         except Exception as exc:
             # A failed presentation pass must never replay the tool loop.
-            if state.answer or getattr(exc, "code", None) not in (429, 503):
+            if state.answer or not reliability.reason_for(exc):
                 raise
             logger.warning("Presentation unavailable, using completed draft")
             await say(state, emit, draft)
@@ -904,6 +907,7 @@ async def stream_agent(
         )
 
     async def worker():
+        reliability.turn_model.set(None)
 
         try:
 
@@ -935,28 +939,17 @@ async def stream_agent(
 
         except Exception as exc:
 
-            logger.exception(
-                "Agent request failed: %s",
-                type(exc).__name__,
-            )
-
-            await emit(
-                "error",
-                {
-                    "message": (
-                        "The agent could not finish "
-                        "the request."
-                    )
-                },
-            )
-
-            await say(
-                state,
-                emit,
-                "\nI couldn't complete this request. "
-                "Please check your cart or order history "
-                "before retrying.",
-            )
+            message = reliability.failure_message(exc)
+            if message:
+                logger.warning("Agent unavailable: %s", message)
+            else:
+                logger.exception("Agent request failed: %s", type(exc).__name__)
+                message = "The agent could not finish the request."
+            state.pending_id = None
+            state.preview = None
+            await emit("error", {"message": message})
+            await say(state, emit, "\n" + message +
+                      " Check your cart and order history before retrying.")
 
         finally:
 

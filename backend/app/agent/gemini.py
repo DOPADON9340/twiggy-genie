@@ -1,3 +1,5 @@
+import asyncio
+from app.agent import gemini_retry as reliability
 from app.agent.gemini_retry import retry_gemini
 from google import genai
 from google.genai import types
@@ -274,15 +276,29 @@ def record_usage(stats, usage):
     )
 
 
-@retry_gemini
+def http_options():
+    # Own retry timing in one place. Timeouts in the SDK are milliseconds.
+    options = {"timeout": 30000}
+    if hasattr(types, "HttpRetryOptions"):
+        options["retry_options"] = types.HttpRetryOptions(attempts=1)
+    return types.HttpOptions(**options)
+
+
 async def ask_model(contents, declarations):
+    return await reliability.generate(
+        settings.gemini_model, _generate, contents, declarations
+    )
+
+
+@retry_gemini
+async def _generate(contents, declarations, *, model):
 
     async with genai.Client(
-        api_key=gemini_api_key()
+        api_key=gemini_api_key(), http_options=http_options()
     ).aio as client:
 
         return await client.models.generate_content(
-            model=settings.gemini_model,
+            model=model,
             contents=contents,
             config=types.GenerateContentConfig(
                 system_instruction=SYSTEM_PROMPT,
@@ -301,10 +317,23 @@ async def ask_model(contents, declarations):
         )
 
 
-async def stream_reply(
+async def stream_reply(draft, on_delta, stats):
+    model = reliability.turn_model.get() or settings.gemini_model
+    reliability.check_available(model)
+    try:
+        async with asyncio.timeout(20):
+            await _present(draft, on_delta, stats, model)
+    except Exception as exc:
+        if reliability.reason_for(exc):
+            reliability.remember(model, exc)
+        raise
+
+
+async def _present(
     draft,
     on_delta,
     stats,
+    model,
 ):
 
     """
@@ -319,12 +348,12 @@ async def stream_reply(
     last_usage = None
 
     async with genai.Client(
-        api_key=gemini_api_key()
+        api_key=gemini_api_key(), http_options=http_options()
     ).aio as client:
 
         stream = await (
             client.models.generate_content_stream(
-                model=settings.gemini_model,
+                model=model,
 
                 contents=draft,
 
