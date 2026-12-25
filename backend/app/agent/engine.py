@@ -28,6 +28,7 @@ from app.agent.policy import (
 )
 
 from app.agent import gemini_retry as reliability
+from app.agent.search_recovery import retry_filters, no_match
 from app.agent.gemini import (
     MODEL_TOOLS,
     ask_model,
@@ -665,7 +666,8 @@ async def process_turn(
         draft = ""
         # Reads are valid only until a write in this turn.
         catalogue = {}
-        empty_searches = 0
+        empty_searches = set()
+        recovered = False
         seen_writes = set()
 
         # ----------------------------------
@@ -730,6 +732,7 @@ async def process_turn(
             contents.append(content)
 
             function_responses = []
+            stalled = True
 
             for function_call in function_calls:
 
@@ -748,7 +751,10 @@ async def process_turn(
                 signature = (tool_name, json.dumps(arguments, sort_keys=True))
                 read = tool_name in {"search_restaurants", "get_menu"}
                 write = tool_name in CART_MUTATIONS or tool_name == "cancel_order"
-                if read and signature in catalogue:
+                cached = read and signature in catalogue
+                if not cached or tool_name != "search_restaurants":
+                    stalled = False
+                if cached:
                     result = catalogue[signature]
                 elif write and signature in seen_writes:
                     result = {"success": False, "error": [
@@ -759,7 +765,7 @@ async def process_turn(
                         seen_writes.add(signature)
                     if write or tool_name == "set_cart_constraints":
                         catalogue.clear()
-                        empty_searches = 0
+                        empty_searches.clear()
                     result = await execute_model_tool(
                         session, state, emit, tool_name, arguments, message,
                     )
@@ -767,9 +773,29 @@ async def process_turn(
                         catalogue[signature] = result
                 if tool_name == "search_restaurants" and result["success"]:
                     if result["data"].get("results") == []:
-                        empty_searches += 1
+                        empty_searches.add(signature)
+                        wider = retry_filters(arguments, message, state.cart)
+                        if (wider is not None and not recovered and not state.mutated
+                                and state.stats["tool_calls"] < MAX_TOOL_CALLS):
+                            recovered = True
+                            key = (tool_name, json.dumps(wider, sort_keys=True))
+                            if key not in catalogue:
+                                retry = await execute_model_tool(
+                                    session, state, emit, tool_name, wider, message)
+                                if retry["success"]:
+                                    catalogue[key] = retry
+                            if key in catalogue:
+                                result = {**catalogue[key], "search_note":
+                                          "Generic meal label removed. Keep every restriction. "
+                                          "Prefer light options if requested."}
+                                catalogue[signature] = result
+                                if result["data"].get("results") == []:
+                                    empty_searches.add(key)
+                                else:
+                                    empty_searches.clear()
                     else:
-                        empty_searches = 0
+                        empty_searches.clear()
+                        stalled = False
 
                 if (
                     tool_name == "preview_order"
@@ -798,10 +824,15 @@ async def process_turn(
                     )
                 )
 
-            if empty_searches >= 2 and not state.mutated:
-                await say(state, emit,
-                          "I couldn't find a match with those restrictions. "
-                          "Would you like a different dish with the same limits?")
+            # A cache-only loop is stalled, not another independent search.
+            # Allow Gemini to use a successful menu or a non-empty result.
+            if (not state.mutated and empty_searches and
+                    (stalled or len(empty_searches) >= 2) and
+                    all(call.name == "search_restaurants" for call in function_calls) and
+                    all(part.function_response.response.get("success") and
+                        part.function_response.response["data"].get("results") == []
+                        for part in function_responses)):
+                await say(state, emit, no_match(state.cart))
                 return
 
             if (
