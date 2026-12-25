@@ -42,6 +42,7 @@ import {
 } from "./api";
 
 import "./App.css";
+import GroupMeal from "./GroupMeal";
 
 
 const CITIES = [
@@ -2150,6 +2151,13 @@ function Workspace({
 
           </div>
 
+          <GroupMeal token={token} disabled={busy} Modal={Modal}
+            onTransfer={(updated) => {
+              setCart(updated);
+              setPending(null);
+              setPreview(null);
+            }}
+          />
           <div className="location">
 
             <MapPin size={17} />
@@ -2758,6 +2766,9 @@ export default function App() {
         "twiggy_token"
       );
 
+      if (window.location.hash.startsWith("#meal=")) {
+        window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      }
       setToken("");
 
     },

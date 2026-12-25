@@ -155,7 +155,7 @@ async def run_tool(
         {
             "call_id": call_id,
             "name": name,
-            "arguments": arguments,
+            "arguments": redact_for_model(arguments),
         },
     )
 
@@ -189,7 +189,7 @@ async def run_tool(
     trace = {
         "call_id": call_id,
         "name": name,
-        "arguments": arguments,
+        "arguments": redact_for_model(arguments),
         "success": result["success"],
         "latency_ms": duration,
     }
@@ -206,7 +206,7 @@ async def run_tool(
         "tool_result",
         {
             **trace,
-            "result": result,
+            "result": redact_for_model(result),
         },
     )
 
@@ -662,6 +662,10 @@ async def process_turn(
         )
 
         draft = ""
+        # Reads are valid only until a write in this turn.
+        catalogue = {}
+        empty_searches = 0
+        seen_writes = set()
 
         # ----------------------------------
         # GEMINI FUNCTION-CALLING LOOP
@@ -738,14 +742,31 @@ async def process_turn(
                     function_call.args or {}
                 )
 
-                result = await execute_model_tool(
-                    session,
-                    state,
-                    emit,
-                    tool_name,
-                    arguments,
-                    message,
-                )
+                signature = (tool_name, json.dumps(arguments, sort_keys=True))
+                read = tool_name in {"search_restaurants", "get_menu"}
+                write = tool_name in CART_MUTATIONS or tool_name == "cancel_order"
+                if read and signature in catalogue:
+                    result = catalogue[signature]
+                elif write and signature in seen_writes:
+                    result = {"success": False, "error": [
+                        "Duplicate edit skipped. Check view_cart before any other edit."
+                    ]}
+                else:
+                    if write:
+                        seen_writes.add(signature)
+                    if write or tool_name == "set_cart_constraints":
+                        catalogue.clear()
+                        empty_searches = 0
+                    result = await execute_model_tool(
+                        session, state, emit, tool_name, arguments, message,
+                    )
+                    if read and result["success"]:
+                        catalogue[signature] = result
+                if tool_name == "search_restaurants" and result["success"]:
+                    if result["data"].get("results") == []:
+                        empty_searches += 1
+                    else:
+                        empty_searches = 0
 
                 if (
                     tool_name == "preview_order"
@@ -773,6 +794,12 @@ async def process_turn(
                         )
                     )
                 )
+
+            if empty_searches >= 2 and not state.mutated:
+                await say(state, emit,
+                          "I couldn't find a match with those restrictions. "
+                          "Would you like a different dish with the same limits?")
+                return
 
             if (
                 len(function_responses)
@@ -834,11 +861,14 @@ async def process_turn(
                 text,
             )
 
-        await stream_reply(
-            draft,
-            on_delta,
-            state.stats,
-        )
+        try:
+            await stream_reply(draft, on_delta, state.stats)
+        except Exception as exc:
+            # A failed presentation pass must never replay the tool loop.
+            if state.answer or getattr(exc, "code", None) not in (429, 503):
+                raise
+            logger.warning("Presentation unavailable, using completed draft")
+            await say(state, emit, draft)
 
 
 def encode_sse(event, data):

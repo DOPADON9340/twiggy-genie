@@ -1,3 +1,4 @@
+from app.agent.gemini_retry import retry_gemini
 from google import genai
 from google.genai import types
 
@@ -69,6 +70,22 @@ RULES:
 
 18. For an ordering request or completed cart edit,
     show a preview and wait for approval.
+
+19. Current cart policy already includes the restrictions applied by
+    the server. Do not set identical constraints again. Never loosen a
+    restriction to get matches. Distinguish zero eligible results from
+    a restaurant closure. For generic dessert requests use cuisine
+    Desserts. Use the menu only if the search lacks necessary details.
+
+20. When a dish conflicts with a known allergy, name that allergy
+    and refuse the conflicting item before offering alternatives.
+    Suggest only verified matches. Never guarantee allergy safety.
+
+21. For a specific search with no matches try at most one different
+    phrasing without changing the user's limits. If still empty, explain
+    and ask one useful question. Do not repeat an identical tool call.
+    Suggestion requests should get a concrete matching dish and price
+    when available. Do not add an item merely to answer a question.
 
 Keep replies concise, helpful and factual.
 """
@@ -257,6 +274,7 @@ def record_usage(stats, usage):
     )
 
 
+@retry_gemini
 async def ask_model(contents, declarations):
 
     async with genai.Client(

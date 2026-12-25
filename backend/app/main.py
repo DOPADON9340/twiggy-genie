@@ -1,3 +1,4 @@
+from app.routes.groups import router as groups_router
 import asyncio
 from app.routes.chat import router as chat_router
 from contextlib import asynccontextmanager, suppress
@@ -179,15 +180,6 @@ async def commerce_exception_handler(
 # ==================================================
 
 
-app.include_router(auth_router)
-
-app.include_router(commerce_router)
-
-app.include_router(orders_router)
-
-app.include_router(chat_router)
-
-# ==================================================
 # SYSTEM ROUTES
 # ==================================================
 
@@ -261,6 +253,7 @@ app.include_router(commerce_router)
 app.include_router(orders_router)
 app.include_router(chat_router)
 app.include_router(tracking_router)
+app.include_router(groups_router)
 app.mount(
     "/",
     mcp_dispatch,

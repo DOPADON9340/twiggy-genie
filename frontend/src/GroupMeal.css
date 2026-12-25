@@ -1,0 +1,18 @@
+.meal-launch, .meal button {
+  display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  padding:9px 12px; border:1px solid var(--border); background:#fff;
+  color:var(--ink); border-radius:12px; font-weight:600; font-size:13px;
+}
+.meal-launch {margin-left:auto; background:#fff1e9; color:#99380e; white-space:nowrap}
+.meal-launch:hover,.meal button:hover {border-color:var(--orange)}
+.meal {display:grid;gap:12px;min-width:0;grid-template-columns:minmax(0,1fr);font-size:14px;line-height:1.45}
+.meal .meal-primary {background:#b43d16;color:white;padding:13px}
+.meal input {min-width:0;width:100%;padding:11px;border:1px solid var(--border);border-radius:10px}
+.meal small {display:block;color:#6b625b;font-size:12px}
+.meal-row {display:flex;align-items:center;gap:9px;justify-content:space-between;padding:6px 0}
+.meal-row span {flex:1;min-width:0;overflow-wrap:anywhere}
+.meal-options {overflow:auto;max-height:28dvh}
+.meal-options .meal-row {border-bottom:1px solid var(--border);padding:12px 2px}
+.meal-summary,.meal [role=status] {border-radius:14px;background:var(--cream);padding:14px}
+.meal [role=alert] {color:#ac3015}
+@media(max-width:600px){.chat-header{flex-wrap:wrap}.chat-header .location{display:none}.modal:has(.meal){padding:16px;min-width:0}}

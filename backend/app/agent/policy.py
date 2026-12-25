@@ -45,6 +45,9 @@ VAGUE_MESSAGES = {
     "im hungry",
     "food",
     "something to eat",
+    "something nice",
+    "make it two",
+    "do kar do",
     "mujhe bhook lagi hai",
     "kuch khana hai",
 }
@@ -53,7 +56,7 @@ VAGUE_MESSAGES = {
 def normalize_message(message: str) -> str:
 
     return re.sub(
-        r"[^\w]+",
+        r"[^\w\u0900-\u097F]+",
         " ",
         message.casefold(),
     ).strip()
@@ -169,6 +172,10 @@ def extract_constraints(message: str):
     aliases = {
         **ALLERGEN_ALIASES,
         "moongfali": ["peanut"],
+        "mungfali": ["peanut"],
+        "moongphali": ["peanut"],
+        "doodh": ["dairy"],
+        "anda": ["egg"],
         "groundnut": ["peanut"],
         "groundnuts": ["peanut"],
     }
@@ -187,7 +194,10 @@ def extract_constraints(message: str):
             normalized,
         )
 
-        if mentioned and (allergy_cue or free_from):
+        excluded = re.search(
+            rf"\b{re.escape(term)}\s+(?:nahi|nahin|mat|se allergy)\b", normalized
+        )
+        if mentioned and (allergy_cue or free_from or excluded):
 
             detected_allergens.update(canonical)
 
@@ -232,7 +242,7 @@ def extract_constraints(message: str):
         r"|\b(?:under|below|within|up to"
         r"|less than|at most|maximum"
         r"|not more than)\s*)"
-        r"(?:₹|rs\.?|inr)?\s*"
+        r"\s*(?:₹|rs\.?|inr)?\s*"
         r"(\d[\d,]*)"
     )
 
@@ -251,6 +261,10 @@ def extract_constraints(message: str):
             match.group(1).replace(",", "")
         )
 
+        if re.match(r"(?:under|below|less than)\b", match.group(0)):
+            value -= 1
+            if value < 1:
+                return constraints, "Please choose a higher budget."
         if 0 < value <= 1_000_000:
 
             budget_values.append(value)
@@ -267,7 +281,9 @@ def extract_constraints(message: str):
 
         value = int(
             hinglish_budget.group(1).replace(",", "")
-        )
+        ) - 1
+        if value < 1:
+            return constraints, "Please choose a higher budget."
 
         if 0 < value <= 1_000_000:
 

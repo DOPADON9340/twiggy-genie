@@ -393,7 +393,32 @@ def test_confirmation_policy():
 
     assert constraints["diet"] == "veg"
 
-    assert constraints["budget"] == 300
+        # "Under ₹300" is strictly less than ₹300.
+    assert constraints["budget"] == 299
+
+    # Inclusive budget expressions permit ₹300.
+    inclusive, blocker = extract_constraints(
+        "Vegetarian food up to ₹300"
+    )
+
+    assert blocker is None
+    assert inclusive["budget"] == 300
+
+    # Explicit budget remains inclusive.
+    explicit, blocker = extract_constraints(
+        "My budget is ₹300"
+    )
+
+    assert blocker is None
+    assert explicit["budget"] == 300
+
+    # Hinglish strict budget.
+    hinglish, blocker = extract_constraints(
+        "300 se kam mein kuch khana hai"
+    )
+
+    assert blocker is None
+    assert hinglish["budget"] == 299
 
     assert constraints["max_eta_minutes"] == 30
 
