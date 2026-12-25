@@ -25,4 +25,52 @@ dist/
 Thumbs.db
 
 # Logs
+*.log           
+
+# =========================================
+# Twiggy Genie - Temporary files
+# =========================================
+
+# Upgrade and submission archives
+/Twiggy-*.zip
+/backend/Twiggy-*.zip
+
+# Temporary documentation
+/submission-docs/
+
+# Development review files
+/backend/agent_review.txt
+/backend/backend_review.txt
+/backend/frontend_review.txt
+/backend/live_ordering_result.txt
+
+# Generated evaluation reports
+/backend/reports/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Python environments
+venv/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Frontend generated files
+node_modules/
+dist/
+.vite/
+
+# Editor and operating system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Logs
 *.log

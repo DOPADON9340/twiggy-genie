@@ -7,7 +7,7 @@ function readInvite() {
   return /^#meal=([A-Za-z0-9_-]{43})$/.exec(window.location.hash)?.[1] || "";
 }
 
-export default function GroupMeal({ token, disabled, onTransfer, Modal }) {
+export default function GroupMeal({ token, disabled, beginTransfer, endTransfer, onTransfer, Modal }) {
   const [invite, setInvite] = useState(readInvite);
   const [open, setOpen] = useState(() => Boolean(readInvite()));
   const [draft, setDraft] = useState(null);
@@ -66,7 +66,8 @@ export default function GroupMeal({ token, disabled, onTransfer, Modal }) {
   }
 
   async function act(action, dishId) {
-    if (busy || disabled) return;
+    if (busy) return;
+    if (action === "transfer" && (disabled || !beginTransfer())) return;
     setBusy(true);
     setInfo("");
     try {
@@ -90,13 +91,14 @@ export default function GroupMeal({ token, disabled, onTransfer, Modal }) {
     } catch (error) {
       setInfo(error.message || "Please refresh and try again.");
     } finally {
+      if (action === "transfer") endTransfer();
       setBusy(false);
     }
   }
   const link = window.location.origin + window.location.pathname + "#meal=" + invite;
-  const locked = busy || disabled;
+  const locked = busy;
   return <>
-    <button className="meal-launch" disabled={disabled} onClick={() => setOpen(true)}>
+    <button className="meal-launch" onClick={() => setOpen(true)}>
       <Users size={16}/> Group order
     </button>
     {open && <Modal title="Group order" onClose={() => { if (!busy) setOpen(false); }}>
@@ -131,9 +133,9 @@ export default function GroupMeal({ token, disabled, onTransfer, Modal }) {
               </div>)}
             </div>
             {draft.owner && <>
-              <button className="meal-primary" disabled={locked || !draft.items.length}
+              <button className="meal-primary" disabled={locked || disabled || !draft.items.length}
                 onClick={() => act("transfer")}>Lock meal &amp; move to my cart</button>
-              <small>Requires an empty personal cart. Review and confirm separately in your cart.</small>
+              <small>{disabled && "Wait for the current request to finish. "}Requires an empty personal cart. Review and confirm separately in your cart.</small>
             </>}
             <input type="search" aria-label="Search group menu" placeholder="Search restaurants or dishes"
               maxLength={80} value={query} onChange={e => setQuery(e.target.value)}/>

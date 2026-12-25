@@ -1,0 +1,22 @@
+.genie-progress {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 10px clamp(12px, 3vw, 28px);
+  background: #fff1e6;
+  color: #743914;
+  font-size: 13px;
+  border-bottom: 1px solid #f6dfcf;
+}
+.genie-progress button {
+  background: #fffefa;
+  border: 1px solid #eac2a8;
+  border-radius: 18px;
+  padding: 6px 12px;
+  color: inherit;
+  font-weight: 600;
+}
+.genie-progress button:hover { background: #ffe4d3; }
+.sidebar-history { min-height: 0; }

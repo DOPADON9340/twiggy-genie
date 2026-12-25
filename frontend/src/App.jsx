@@ -42,6 +42,7 @@ import {
 } from "./api";
 
 import "./App.css";
+import "./BackgroundChat.css";
 import GroupMeal from "./GroupMeal";
 
 
@@ -1023,6 +1024,21 @@ function CartPanel({
 // MAIN WORKSPACE
 // ==================================================
 
+// Mirror explicit approvals for attaching the correct preview ID.
+// The server remains authoritative for approvals and expiry.
+const approvalWords = new Set([
+  "yes", "yes please", "yes confirm", "yes place order", "confirm", "confirm order",
+  "place order", "place the order", "proceed", "haan", "han", "ha", "haan kar do",
+  "haan order kar do", "order kar do", "confirm kar do", "हाँ",
+]);
+
+function freshThread() {
+  return {
+    conversationId: null, messages: [], activeOrder: null, input: "",
+    pending: null, preview: null, error: "", loading: false,
+  };
+}
+
 function Workspace({
   token,
   onLogout,
@@ -1033,35 +1049,39 @@ function Workspace({
   const [cart, setCart] =
     useState(null);
 
-  const [messages, setMessages] =
-    useState([]);
+  const [conversations, setConversations] = useState([]);
+  const [orders, setOrders] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [running, setRunning] = useState(null);
+  const [recent, setRecent] = useState(null);
 
-  const [conversations, setConversations] =
-    useState([]);
+  // Keep the local key stable even when the first SSE event assigns a server ID.
+  const [selected, select] = useState("initial");
+  const [threads, setThreads] = useState({ initial: freshThread() });
+  const { messages, conversationId, activeOrder, input, error, loading,
+    pending: candidate, preview } = threads[selected];
+  const pending = candidate && preview?.confirmation_id === candidate &&
+    preview.cart?.cart_id === cart?.cart_id && preview.cart?.version === cart?.version &&
+    preview.cart?.total === cart?.total ? candidate : null;
+  const locked = busy || loading || !cart || !profile;
 
-  const [conversationId, setConversationId] =
-    useState(null);
-
-  const [orders, setOrders] =
-    useState([]);
-
-  const [activeOrder, setActiveOrder] =
-    useState(null);
-
-  const [pending, setPending] =
-    useState(null);
-
-  const [preview, setPreview] =
-    useState(null);
-
-  const [input, setInput] =
-    useState("");
-
-  const [busy, setBusy] =
-    useState(false);
-
-  const [error, setError] =
-    useState("");
+  // Each async callback retains the key from the render that started it.
+  const patch = useCallback((fields) => {
+    setThreads(all => {
+      const thread = all[selected];
+      const changes = typeof fields === "function" ? fields(thread) : fields;
+      return { ...all, [selected]: { ...thread, ...changes } };
+    });
+  }, [selected]);
+  const setError = useCallback(error => patch({ error }), [patch]);
+  const setActiveOrder = useCallback(activeOrder => patch({ activeOrder }), [patch]);
+  const setInput = value => patch(t => ({
+    input: typeof value === "function" ? value(t.input) : value,
+  }));
+  const setMessages = update => patch(t => ({ messages: update(t.messages) }));
+  const setConversationId = conversationId => patch({ conversationId });
+  const setPending = pending => patch({ pending });
+  const setPreview = preview => patch({ preview });
 
   const [modal, setModal] =
     useState(null);
@@ -1089,7 +1109,13 @@ function Workspace({
 
   const recognitionRef = useRef(null);
 
-  const bottomRef = useRef(null);
+  const scrollRef = useRef(null);
+  const follow = useRef(true);
+  const cartRead = useRef(0);
+  const listsVersion = useRef(0);
+  const initialError = useCallback(error => {
+    setThreads(all => ({ ...all, initial: { ...all.initial, error } }));
+  }, []);
 
 
   // Update time-based recommendations once a minute.
@@ -1114,6 +1140,7 @@ function Workspace({
   const refreshLists = useCallback(
     async () => {
 
+      const version = ++listsVersion.current;
       const [history, orderHistory] =
         await Promise.all([
 
@@ -1127,6 +1154,7 @@ function Workspace({
 
         ]);
 
+      if (listsVersion.current !== version) return;
       setConversations(
         history.conversations || []
       );
@@ -1175,7 +1203,7 @@ function Workspace({
 
         if (!mounted) return;
 
-        setError(error.message);
+        initialError(error.message);
 
         if (error.status === 401) {
 
@@ -1204,6 +1232,7 @@ function Workspace({
   }, [
     token,
     onLogout,
+    initialError,
     refreshLists,
   ]);
 
@@ -1214,15 +1243,9 @@ function Workspace({
 
   useEffect(() => {
 
-    bottomRef.current?.scrollIntoView({
-      behavior: "auto",
-    });
-
-  }, [
-    messages,
-    activeOrder?.status,
-  ]);
-
+    const pane = scrollRef.current;
+    if (pane && follow.current) pane.scrollTop = pane.scrollHeight;
+  }, [messages, selected, activeOrder?.status]);
 
   // ==================================================
   // LIVE ORDER TRACKING
@@ -1247,6 +1270,7 @@ function Workspace({
 
         onEvent: (event) => {
 
+          if (controller.signal.aborted) return;
           if (event.type === "order_status") {
 
             setActiveOrder(event.order);
@@ -1284,6 +1308,8 @@ function Workspace({
 
   }, [
     activeOrderId,
+    setError,
+    setActiveOrder,
     token,
   ]);
 
@@ -1312,15 +1338,25 @@ function Workspace({
 
     const message = text.trim();
 
-    if (!message || busyRef.current) return;
+    if (!message || busyRef.current || locked) return;
+    const approval = approvalWords.has(message.toLowerCase().replace(/[^\w\u0900-\u097F]+/g, " ").trim());
+    if (confirmationId && confirmationId !== pending) return;
+    if (approval && candidate && (!pending || !(Date.parse(preview.expires_at) > Date.now()))) {
+      setError("This preview has changed or expired. Review the cart again.");
+      return;
+    }
+    setRunning(selected);
+    setRecent(null);
+    follow.current = true;
 
+    cartRead.current++;
     busyRef.current = true;
 
     setBusy(true);
 
     setError("");
 
-    setInput("");
+    if (text === input) setInput("");
 
     const assistantId =
       crypto.randomUUID();
@@ -1343,8 +1379,7 @@ function Workspace({
         confirmationId;
 
     } else if (
-      pending &&
-      /^(yes|confirm|haan|han)$/i.test(message)
+      pending && approval
     ) {
 
       body.confirmation_id =
@@ -1356,12 +1391,13 @@ function Workspace({
 
     setPreview(null);
 
+    const userId = crypto.randomUUID();
     setMessages((previous) => [
 
       ...previous,
 
       {
-        id: crypto.randomUUID(),
+        id: userId,
         role: "user",
         content: message,
         tools: [],
@@ -1398,7 +1434,7 @@ function Workspace({
           signal: controller.signal,
 
           onEvent: (event) => {
-
+            if (controller.signal.aborted) return;
             switch (event.type) {
 
               case "meta":
@@ -1556,132 +1592,98 @@ function Workspace({
 
       }
 
-      await refreshLists();
-
     } catch (error) {
-
-      if (error.name !== "AbortError") {
-
-        setError(error.message);
-
-      }
-
+      setError(error.message + " Check your cart and orders before retrying.");
     } finally {
-
-      busyRef.current = false;
-
-      setBusy(false);
-
-      chatController.current = null;
-
+      if (!controller.signal.aborted) {
+        // Reconcile interrupted streams without replaying a possible order.
+        try {
+          if (!completed) {
+            patch({ pending: null, preview: null });
+            setCart(await api("/api/cart", { token }));
+          }
+        } catch {
+          setError("Cart refresh failed. Reload before checkout.");
+          setCart(null);
+        }
+        setRunning(null);
+        setRecent(selected);
+        releaseWrite();
+        chatController.current = null;
+        refreshLists().catch(() => setError("Could not refresh history. Reload to retry."));
+      }
     }
   }
 
+  function releaseWrite() {
+    busyRef.current = false;
+    setBusy(false);
+  }
 
-  // ==================================================
-  // CONVERSATION MANAGEMENT
-  // ==================================================
+  function beginWrite() {
+    if (busyRef.current || locked) return false;
+    cartRead.current++;
+    busyRef.current = true;
+    setBusy(true);
+    return true;
+  }
+
+  function switchThread(key) {
+    follow.current = true;
+    select(key);
+    // Discard a slow GET if a new action has started or the user switched again.
+    if (!busyRef.current && cart) {
+      const read = ++cartRead.current;
+      api("/api/cart", { token }).then(updated => {
+        if (cartRead.current === read) setCart(updated);
+      }).catch(() => {
+        if (cartRead.current !== read) return;
+        setThreads(all => ({ ...all, [key]: {
+          ...all[key], error: "Cart refresh failed. Reload before checkout.",
+        } }));
+        setCart(null);
+      });
+    }
+    setRecent(old => old === key ? null : old);
+  }
 
   function newConversation() {
-
-    if (busyRef.current) return;
-
-    setConversationId(null);
-
-    setMessages([]);
-
-    setPending(null);
-
-    setPreview(null);
-
-    setActiveOrder(null);
-
-    setError("");
-
+    const key = crypto.randomUUID();
+    setThreads(all => ({ ...all, [key]: freshThread() }));
+    switchThread(key);
   }
-
 
   async function openConversation(id) {
-
-    if (busyRef.current) return;
-
+    const cached = Object.keys(threads).find(key => threads[key].conversationId === id);
+    if (cached && !threads[cached].loadFailed) {
+      switchThread(cached);
+      return;
+    }
+    const key = cached || crypto.randomUUID();
+    setThreads(all => ({
+      ...all, [key]: { ...freshThread(), conversationId: id, loading: true },
+    }));
+    switchThread(key);
     try {
-
-      const data = await api(
-        `/api/chat/conversations/${id}`,
-        { token }
-      );
-
-      setConversationId(data.id);
-
-      setMessages(
-
-        data.messages.map((message) => ({
-
-          ...message,
-
-          tools:
-            message.details?.tool_trace || [],
-
-        }))
-
-      );
-
-      setPending(
-        data.pending_confirmation_id
-      );
-
-      const matchingPreview = data.messages
-        .slice()
-        .reverse()
-        .find(
-
-          (message) =>
-
-            message.details?.preview
-              ?.confirmation_id ===
-            data.pending_confirmation_id
-
-        );
-
-      setPreview(
-
-        matchingPreview?.details?.preview ||
-          null
-
-      );
-
-      setCart(
-        await api("/api/cart", { token })
-      );
-
-      setActiveOrder(null);
-
-      const lastOrder = data.messages
-        .slice()
-        .reverse()
-        .find(
-
-          (message) =>
-            message.details?.order
-
-        );
-
-      if (lastOrder) {
-
-        setActiveOrder(
-          lastOrder.details.order
-        );
-
-      }
-
+      const data = await api(`/api/chat/conversations/${id}`, { token });
+      const history = [...data.messages].reverse();
+      const pending = data.pending_confirmation_id || null;
+      const preview = pending && history.find(m =>
+        m.details?.preview?.confirmation_id === pending
+      )?.details.preview;
+      const messages = data.messages.map(m => ({
+        ...m, tools: m.details?.tool_trace || [],
+      }));
+      const activeOrder = history.find(m => m.details?.order)?.details.order || null;
+      setThreads(all => ({ ...all, [key]: {
+        ...all[key], loading: false, messages, activeOrder, pending, preview,
+      } }));
     } catch (error) {
-
-      setError(error.message);
-
+      setThreads(all => ({ ...all, [key]: {
+        ...all[key], loadFailed: true, error: error.message + " Select the chat to retry.",
+      } }));
     }
   }
-
 
   // ==================================================
   // CART OPERATIONS
@@ -1692,7 +1694,7 @@ function Workspace({
     quantity
   ) {
 
-    if (busyRef.current) return;
+    if (!beginWrite()) return;
 
     try {
 
@@ -1720,10 +1722,10 @@ function Workspace({
     } catch (error) {
 
       setError(error.message);
-
+    } finally {
+      releaseWrite();
     }
   }
-
 
   // ==================================================
   // USER PROFILE MANAGEMENT
@@ -1745,7 +1747,7 @@ function Workspace({
 
     event.preventDefault();
 
-    if (busyRef.current) return;
+    if (!beginWrite()) return;
 
     try {
 
@@ -1771,10 +1773,10 @@ function Workspace({
     } catch (error) {
 
       setError(error.message);
-
+    } finally {
+      releaseWrite();
     }
   }
-
 
   // ==================================================
   // ORDER MANAGEMENT
@@ -2032,7 +2034,6 @@ function Workspace({
 
         <button
           className="primary-button full new-chat"
-          disabled={busy}
           onClick={newConversation}
         >
 
@@ -2045,8 +2046,18 @@ function Workspace({
         <div className="sidebar-history">
 
           <h3>Conversations</h3>
+          {Object.entries(threads).map(([key, t]) => (
+            !conversations.some(c => c.id === t.conversationId) &&
+            (t.input.trim() || t.messages.length > 0) ? (
+              <button key={key} className={key === selected ? "history-item active" : "history-item"}
+                onClick={() => switchThread(key)}>
+                <MessageCircle size={16} />
+                <span>{(t.messages[0]?.content || "Draft · " + t.input).slice(0, 42)}</span>
+              </button>
+            ) : null
+          ))}
 
-          {!conversations.length && (
+          {!conversations.length && !Object.values(threads).some(t => t.input || t.messages.length) && (
 
             <p className="muted">
               Your chats will appear here.
@@ -2059,8 +2070,6 @@ function Workspace({
             <button
 
               key={conversation.id}
-
-              disabled={busy}
 
               className={
                 conversation.id === conversationId
@@ -2093,7 +2102,6 @@ function Workspace({
         <nav className="sidebar-footer">
 
           <button
-            disabled={busy}
             onClick={() => setModal("orders")}
           >
 
@@ -2104,7 +2112,7 @@ function Workspace({
           </button>
 
           <button
-            disabled={busy}
+            disabled={!profile}
             onClick={openProfile}
           >
 
@@ -2151,7 +2159,8 @@ function Workspace({
 
           </div>
 
-          <GroupMeal token={token} disabled={busy} Modal={Modal}
+          <GroupMeal token={token} disabled={locked} Modal={Modal}
+            beginTransfer={beginWrite} endTransfer={releaseWrite}
             onTransfer={(updated) => {
               setCart(updated);
               setPending(null);
@@ -2172,6 +2181,22 @@ function Workspace({
         </header>
 
 
+        {running && (
+          <div className="genie-progress">
+            <span role="status">
+              {running === selected ? "Genie is working…" : "Genie is working in another chat…"}
+            </span>
+            {running !== selected && (
+              <button onClick={() => switchThread(running)}>View progress</button>
+            )}
+          </div>
+        )}
+        {!running && recent && recent !== selected && (
+          <div className="genie-progress">
+            <span role="status">{threads[recent].error ? "Chat needs attention" : "Reply ready"}</span>
+            <button onClick={() => switchThread(recent)}>Open chat</button>
+          </div>
+        )}
         {/* Error feedback */}
 
         {error && (
@@ -2199,11 +2224,15 @@ function Workspace({
         )}
 
 
-        <div className="chat-scroll">
+        <div className="chat-scroll" ref={scrollRef} onScroll={event => {
+          const el = event.currentTarget;
+          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 56;
+        }}>
+          {loading && !error && <p role="status">Loading conversation…</p>}
 
           {/* Welcome screen */}
 
-          {!messages.length && !activeOrder && (
+          {!loading && !messages.length && !activeOrder && (
 
             <section className="welcome">
 
@@ -2266,8 +2295,7 @@ function Workspace({
 
                     className="prompt-card"
 
-                    disabled={busy}
-
+                    disabled={locked}
                     onClick={() =>
                       send(prompt.message)
                     }
@@ -2345,8 +2373,7 @@ function Workspace({
                         message.content ||
 
                         (
-                          busy
-
+                          running === selected
                             ? "Working on your request..."
 
                             : "No response received."
@@ -2425,7 +2452,7 @@ function Workspace({
 
           />
 
-          <div ref={bottomRef} />
+
 
         </div>
 
@@ -2458,9 +2485,8 @@ function Workspace({
 
               maxLength={2000}
 
-              disabled={busy}
-
-              placeholder="Ask Genie for anything delicious..."
+              disabled={loading}
+              placeholder={running ? "Draft your next message…" : "Ask Genie for anything delicious..."}
 
               onChange={(event) =>
                 setInput(event.target.value)
@@ -2497,8 +2523,7 @@ function Workspace({
 
               aria-label="Voice input"
 
-              disabled={busy}
-
+              disabled={loading}
               onClick={startVoiceInput}
 
             >
@@ -2514,7 +2539,7 @@ function Workspace({
               aria-label="Send message"
 
               disabled={
-                busy ||
+                locked ||
                 !input.trim()
               }
 
@@ -2534,6 +2559,7 @@ function Workspace({
 
                 ? "Listening..."
 
+                : running ? "Send when Genie finishes. All chats share one cart."
                 : "Orders require explicit confirmation."}
 
             </span>
@@ -2581,7 +2607,7 @@ function Workspace({
 
         preview={preview}
 
-        busy={busy}
+        busy={locked}
 
         onQuantity={updateQuantity}
 
@@ -2622,9 +2648,9 @@ function Workspace({
 
             <button
               className="primary-button full"
+              disabled={locked}
             >
-
-              Save preferences
+              {running ? "Save after Genie finishes" : "Save preferences"}
 
             </button>
 
